@@ -118,6 +118,12 @@ def validate_html(html: str, status: int) -> None:
 
 def validate_main(html: str, ruc: str) -> None:
     soup = BeautifulSoup(html, "html.parser")
+    message = " ".join(soup.get_text(" ", strip=True).split()).lower()
+    normalized = "".join(char for char in unicodedata.normalize("NFD", message)
+                         if not unicodedata.combining(char))
+    if (f"numero de ruc {ruc} consultado no es valido" in normalized
+            or f"ruc {ruc} no es valido" in normalized):
+        raise SunatInputError(f"SUNAT rechazó el RUC {ruc}: número no válido")
     # No aceptar el formulario inicial, un desafío ni una página de error como ficha.
     items = soup.select("div.list-group-item")
     if not any("Número de RUC" in item.get_text() and ruc in item.get_text() for item in items):

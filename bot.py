@@ -282,12 +282,15 @@ async def worker(index, coordinator, pool):
                 enterprise_id = await asyncio.to_thread(save, job, ficha)
                 log.info("Worker-%s guardado IdEmpresa=%s RUC=%s", index, enterprise_id, job.ruc)
                 ok = True
-            except SunatInputError:
+            except SunatInputError as exc:
+                log.warning("Worker-%s RUC inválido=%s: %s", index, job.ruc, exc)
                 if job.id_peticion:
-                    await asyncio.to_thread(save, job, None, True)
-                    ok = True
+                    try:
+                        await asyncio.to_thread(save, job, None, True)
+                        ok = True
+                    except Exception:
+                        log.exception("Worker-%s no pudo registrar RUC inválido=%s", index, job.ruc)
                 else:
-                    log.warning("RUC inválido en barrido: %s", job.ruc)
                     ok = True
             except Exception:
                 log.exception("Worker-%s error RUC=%s", index, job.ruc)
