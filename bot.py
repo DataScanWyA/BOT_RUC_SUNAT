@@ -72,7 +72,8 @@ def select_job():
             return Job(int(r["IdPeticion"]), int(r["IdEmpresa"]), str(r["Ruc"]).strip()), True
         pending = cur.execute("""SELECT CASE WHEN EXISTS
             (SELECT 1 FROM dbo.PETICION_CONSULTA_RUC_SUNAT
-             WHERE FLAG IS NULL AND PRIORIDAD=1) THEN 1 ELSE 0 END""").fetchval()
+             WHERE FLAG IS NULL AND PRIORIDAD IN (1, 2)
+               AND (PETICION_TOMADA IS NULL OR PETICION_TOMADA = 0)) THEN 1 ELSE 0 END""").fetchval()
         return None, bool(pending)
 
 def get_batch(after):
@@ -148,6 +149,11 @@ def worker_rows(rows, enterprise_id, ruc):
         result.append((enterprise_id, row[0], *(int(value) for value in values)))
     return result
 
+def parse_sunat_date(value):
+    if value is None or str(value).strip().casefold() in ("", "no declara", "-"):
+        return None
+    return datetime.strptime(str(value).strip(), "%d/%m/%Y").date()
+
 def save(job, ficha, invalid=False):
     for attempt in range(3):
         try:
@@ -166,7 +172,7 @@ def _save_once(job, ficha, invalid=False):
     with connection() as db:
         cur = db.cursor()
         for key in ("FECHA_INICIO", "FECHA_INSCRIPCION", "FECHA_BAJA"):
-            data[key] = datetime.strptime(data[key], "%d/%m/%Y").date() if data.get(key) else None
+            data[key] = parse_sunat_date(data.get(key))
         args = [job.id_empresa, job.ruc] + [data.get(key) for key in COLUMNS] + [0 if invalid else 1]
         placeholders = ",".join("?" for _ in args)
         # Los parámetros se pasan por nombre para respetar el contrato del SP.
