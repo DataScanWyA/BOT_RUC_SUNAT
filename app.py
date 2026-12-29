@@ -29,6 +29,7 @@ class Ficha(BaseModel):
     html_principal: str
     adicionales: dict[str, str]
     tiempo_ms: int
+    error_adicional: str | None = None
 
 
 class SunatError(Exception):
@@ -304,10 +305,13 @@ class BrowserService:
                     stage = "buscar y esperar respuesta de SUNAT"
                     main = await submit_search(page, ruc)
                     additional = {}
+                    additional_error = None
                     if ruc.startswith("20"):
                         for action in ACTIONS:
                             stage = action
-                            result = await page.evaluate("""async ({ruc, action}) => {
+                            for attempt in range(3 if action == "getLocAnex" else 1):
+                                try:
+                                    result = await page.evaluate("""async ({ruc, action}) => {
                                 const body = new URLSearchParams({accion: action,
                                     contexto: 'ti-it', modo: '1', desRuc: '', nroRuc: ruc});
                                 const response = await fetch('/cl-ti-itmrconsruc/jcrS00Alias', {
@@ -321,13 +325,23 @@ class BrowserService:
                                     html = new TextDecoder('windows-1252').decode(bytes);
                                 }
                                 return {status: response.status, html};
-                            }""", {"ruc": ruc, "action": action})
-                            validate_html(result["html"], result["status"])
-                            validate_additional(result["html"], action)
-                            additional[action] = result["html"]
+                                    }""", {"ruc": ruc, "action": action})
+                                    validate_html(result["html"], result["status"])
+                                    validate_additional(result["html"], action)
+                                    additional[action] = result["html"]
+                                    break
+                                except SunatError as exc:
+                                    if action != "getLocAnex":
+                                        raise
+                                    if attempt == 2:
+                                        additional_error = f"No se obtuvieron locales anexos tras 3 intentos: {exc}"[:1000]
+                                        log.warning("RUC=%s %s", ruc, additional_error)
+                                    else:
+                                        await asyncio.sleep(1)
                     self.health_timeouts = 0
                     return Ficha(ruc=ruc, html_principal=main, adicionales=additional,
-                                 tiempo_ms=round((time.monotonic() - started) * 1000))
+                                 tiempo_ms=round((time.monotonic() - started) * 1000),
+                                 error_adicional=additional_error)
             except (TimeoutError, BrowserTimeout) as exc:
                 # Una consulta lenta no demuestra que el proceso del navegador murió.
                 log.warning("RUC=%s Tiempo agotado Etapa=%s URL=%s Perfil=%s Transcurrido=%sms "

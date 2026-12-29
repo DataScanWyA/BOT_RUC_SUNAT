@@ -89,9 +89,12 @@ def release(job):
             WHERE ID_PETICION=? AND FLAG IS NULL""", job.id_peticion)
         db.commit()
 
-def finish(job):
+def finish(job, error=None):
     with connection() as db:
-        db.cursor().execute("EXEC dbo.SP_SCRAPPER_ACTUALIZAR__PETICION_SUNAT @IdPeticion=?", job.id_peticion)
+        cur = db.cursor()
+        cur.execute("EXEC dbo.SP_SCRAPPER_ACTUALIZAR__PETICION_SUNAT @IdPeticion=?", job.id_peticion)
+        cur.execute("UPDATE dbo.PETICION_CONSULTA_RUC_SUNAT SET ERROR_CONSULTA=? WHERE ID_PETICION=?",
+                    error, job.id_peticion)
         db.commit()
 
 def clean(node):
@@ -184,11 +187,11 @@ def _save_once(job, ficha, invalid=False):
         enterprise_id = int(output[0] or 0)
         if ficha and job.ruc.startswith("20") and enterprise_id:
             extra = ficha.adicionales
-            if any(not extra.get(action) for action in ACTIONS):
+            if any(not extra.get(action) for action in ACTIONS if action != "getLocAnex"):
                 raise ValueError("Faltan tablas adicionales de SUNAT")
             reps = table_rows(extra["getRepLeg"], 5)
             workers = table_rows(extra["getCantTrab"], 4)
-            addresses = table_rows(extra["getLocAnex"], 4)
+            addresses = table_rows(extra["getLocAnex"], 4) if extra.get("getLocAnex") else []
             cur.execute("EXEC dbo.SP_REPRESENTANTE_DELETE @ID_EMPRESA=?", enterprise_id)
             if reps:
                 cur.executemany("""INSERT INTO dbo.REPRESENTANTE
@@ -283,25 +286,43 @@ async def worker(index, coordinator, pool):
             log.info("Worker-%s %s IdEmpresa=%s RUC=%s", index,
                      "petición" if job.id_peticion else "barrido", job.id_empresa, job.ruc)
             ok = False
-            try:
-                ficha = await pool.query(job.ruc)
-                enterprise_id = await asyncio.to_thread(save, job, ficha)
-                log.info("Worker-%s guardado IdEmpresa=%s RUC=%s", index, enterprise_id, job.ruc)
-                ok = True
-            except SunatInputError as exc:
-                log.warning("Worker-%s RUC inválido=%s: %s", index, job.ruc, exc)
-                if job.id_peticion:
-                    try:
-                        await asyncio.to_thread(save, job, None, True)
-                        ok = True
-                    except Exception:
-                        log.exception("Worker-%s no pudo registrar RUC inválido=%s", index, job.ruc)
-                else:
+            error_text = None
+            can_finish = True
+            for attempt in range(3 if job.id_peticion else 1):
+                ficha = None
+                try:
+                    ficha = await pool.query(job.ruc)
+                    enterprise_id = await asyncio.to_thread(save, job, ficha)
+                    error_text = ficha.error_adicional
+                    log.info("Worker-%s guardado IdEmpresa=%s RUC=%s", index, enterprise_id, job.ruc)
                     ok = True
-            except Exception:
-                log.exception("Worker-%s error RUC=%s", index, job.ruc)
+                    break
+                except SunatInputError as exc:
+                    error_text = f"RUC inválido: {exc}"[:1000]
+                    log.warning("Worker-%s RUC inválido=%s: %s", index, job.ruc, exc)
+                    if job.id_peticion:
+                        try:
+                            await asyncio.to_thread(save, job, None, True)
+                            ok = True
+                        except Exception:
+                            can_finish = False
+                            log.exception("Worker-%s no pudo registrar RUC inválido=%s", index, job.ruc)
+                    else:
+                        ok = True
+                    break
+                except Exception as exc:
+                    error_text = f"Consulta fallida tras {attempt + 1} intento(s): {exc}"[:1000]
+                    log.exception("Worker-%s error RUC=%s intento=%s", index, job.ruc, attempt + 1)
+                    if ficha is not None:
+                        can_finish = False
+                        break
+                    if attempt < 2 and job.id_peticion:
+                        await asyncio.sleep(1)
             if job.id_peticion:
-                await asyncio.to_thread(finish if ok else release, job)
+                if can_finish and (ok or error_text):
+                    await asyncio.to_thread(finish, job, error_text)
+                else:
+                    await asyncio.to_thread(release, job)
             else:
                 await coordinator.complete(job, ok)
         except Exception:

@@ -17,6 +17,7 @@ EMPRESA por ID en lotes de 20. Al completar la tabla espera 10 segundos y reinic
    SP_SIGUIENTE_EMPRESA_ACTUALIZAR, SP_SCRAPPER_ACTUALIZARRUC_V2,
    SP_REPRESENTANTE_DELETE y SP_SCRAPPER_ACTUALIZAR__PETICION_SUNAT,
    con las mismas versiones que usa el proyecto C#.
+   Ejecute `agregar_error_consulta.sql` en la misma base antes de usar esta versión.
    Para el orden 1, 2 y barrido, aplique `sql/SP_CONSULTA_SUNAT_RUC_prioridades_1_2.sql`
    en la base de datos que utiliza el bot.
 5. Detenga el bot C# antes de iniciar este bot, para evitar dos barridos simultáneos.
