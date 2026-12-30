@@ -155,8 +155,10 @@ def validate_additional(html: str, action: str = "adicional") -> None:
 
 
 class BrowserService:
-    def __init__(self, profile=None):
+    def __init__(self, profile=None, recycle_offset=3600):
         self.profile = profile
+        self.recycle_offset = recycle_offset
+        self.next_recycle = None
         self.context = None
         self.manager = None
         self.lock = asyncio.Lock()
@@ -186,6 +188,8 @@ class BrowserService:
         context.on("close", lambda *_: self._closed(context))
         self.healthy = True
         self.health_timeouts = 0
+        if self.next_recycle is None:
+            self.next_recycle = time.monotonic() + self.recycle_offset
         log.info("Camoufox iniciado en modo %s. Perfil=%s",
                  "oculto (headless)" if headless_enabled() else "normal, con minimización automática", profile)
 
@@ -210,6 +214,7 @@ class BrowserService:
             async with asyncio.timeout(90):
                 await self.close()
                 await self.start()
+                self.next_recycle = time.monotonic() + 3600
         finally:
             self.recovering_since = None
         log.info("Navegador recuperado; listo para nuevas consultas")
@@ -276,6 +281,9 @@ class BrowserService:
             stage = "preparar navegador"
             try:
                 if self.context is None or not self.healthy:
+                    await self.recover()
+                elif time.monotonic() >= self.next_recycle:
+                    log.info("Renovación programada de Camoufox. Perfil=%s", self.profile or "principal")
                     await self.recover()
                 async with asyncio.timeout(self.timeout):
                     # Una apertura lenta no debe obligar a devolver la petición a
@@ -367,7 +375,8 @@ class BrowserPool:
         root = Path(os.getenv("BOT_CAMOUFOX_PROFILE", str(
             Path(os.getenv("LOCALAPPDATA", str(Path.home()))) /
             "BOT_DTS_ConsultaRucSunat" / "CamoufoxProfile"))).resolve()
-        self.workers = [BrowserService(root / f"Worker-{i + 1}") for i in range(count)]
+        self.workers = [BrowserService(root / f"Worker-{i + 1}", recycle_offset=(i + 1) * 900)
+                        for i in range(count)]
         self.busy = set()
         self.inflight = {}
         self.closing = False
